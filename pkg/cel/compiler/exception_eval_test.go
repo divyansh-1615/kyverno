@@ -99,14 +99,50 @@ func TestEvaluateExceptionsOrderIndependence(t *testing.T) {
 	})
 
 	t.Run("multiple match errors preserve first error in sorted order", func(t *testing.T) {
+		input := []Exception{makeEx("b-broken"), makeEx("a-broken"), makeEx("non-match")}
 		_, err := EvaluateExceptions(
-			[]Exception{makeEx("b-broken"), makeEx("a-broken"), makeEx("non-match")},
+			input,
 			true,
 			matchFn,
 			acceptFn,
 		)
 		if !errors.Is(err, firstErr) {
 			t.Fatalf("expected first error %v, got %v", firstErr, err)
+		}
+		if input[0].Exception.Name != "b-broken" || input[1].Exception.Name != "a-broken" {
+			t.Fatalf("caller slice order was mutated: %q, %q", input[0].Exception.Name, input[1].Exception.Name)
+		}
+	})
+
+	t.Run("namespace sorting takes precedence over name and preserves caller slice", func(t *testing.T) {
+		nsZErr := errors.New("ns-a/z match error")
+		nsAErr := errors.New("ns-z/a match error")
+		makeNsEx := func(ns, name string) Exception {
+			return Exception{
+				Exception: &policiesv1beta1.PolicyException{
+					ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+				},
+			}
+		}
+		input := []Exception{makeNsEx("z", "a"), makeNsEx("a", "z")}
+		_, err := EvaluateExceptions(
+			input,
+			true,
+			func(ex Exception) (bool, error) {
+				if ex.Exception.Namespace == "a" {
+					return false, nsZErr
+				}
+				return false, nsAErr
+			},
+			nil,
+		)
+		if !errors.Is(err, nsZErr) {
+			t.Fatalf("expected namespace-first error %v, got %v", nsZErr, err)
+		}
+		if input[0].Exception.Namespace != "z" || input[1].Exception.Namespace != "a" {
+			t.Fatalf("caller slice order was mutated: %s/%s, %s/%s",
+				input[0].Exception.Namespace, input[0].Exception.Name,
+				input[1].Exception.Namespace, input[1].Exception.Name)
 		}
 	})
 
